@@ -5,6 +5,12 @@ All notable changes to clinvar-link are documented here.
 
 ## [Unreleased]
 
+## [0.12.3] - 2026-12-03
+
+### Fixed
+
+- Route logging `StreamHandler` output to `sys.stderr` instead of `sys.stdout` to prevent corrupting stdio JSON-RPC MCP streams.
+
 ## [0.12.2] - 2026-12-03
 
 ### Data
