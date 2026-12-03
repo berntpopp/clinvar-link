@@ -154,6 +154,9 @@ class UnifiedServerManager:
             redoc_url="/redoc" if enable_docs else None,
             openapi_url="/openapi.json" if enable_docs else None,
         )
+        from genefoundry_core.http_security import add_data_version_header
+
+        add_data_version_header(app, lambda: settings.BUNDLE_RELEASE_TAG)
         app.add_middleware(CorrelationIdMiddleware)
         cors_origins = settings.cors_origins_list
         # Never pair wildcard origins with credentials: browsers reject that

@@ -5,6 +5,12 @@ All notable changes to clinvar-link are documented here.
 
 ## [Unreleased]
 
+## [0.12.4] - 2026-12-03
+
+### Changed
+
+- Adopt `genefoundry-core` v0.2.0: enable 128 MiB runtime `PRAGMA mmap_size`, build-time `finalize_readonly_db()` (`ANALYZE` + `PRAGMA optimize`), and `DataVersionHeaderMiddleware` (`X-GF-Data-Version`).
+
 ## [0.12.3] - 2026-12-03
 
 ### Fixed

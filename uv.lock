@@ -282,12 +282,13 @@ wheels = [
 
 [[package]]
 name = "clinvar-link"
-version = "0.12.3"
+version = "0.12.4"
 source = { editable = "." }
 dependencies = [
     { name = "asgi-correlation-id" },
     { name = "fastapi" },
     { name = "fastmcp" },
+    { name = "genefoundry-core" },
     { name = "httpx" },
     { name = "lxml" },
     { name = "mcp", extra = ["cli"] },
@@ -321,6 +322,7 @@ requires-dist = [
     { name = "asgi-correlation-id", specifier = ">=5.0.1,<6.0.0" },
     { name = "fastapi", specifier = ">=0.115.0,<1.0.0" },
     { name = "fastmcp", specifier = ">=4.2.2,<5.0.0" },
+    { name = "genefoundry-core", url = "https://github.com/berntpopp/genefoundry-core/releases/download/v0.2.0/genefoundry_core-0.2.0-py3-none-any.whl" },
     { name = "httpx", specifier = ">=0.28.0,<1.0.0" },
     { name = "lxml", specifier = ">=6.0,<7.0" },
     { name = "mcp", extras = ["cli"], specifier = ">=2.3.0,<3.0.0" },
@@ -664,6 +666,28 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/a1/cf/05bcdacabdc0aec7dc8e19d76281bd82325df62dae3b6430e9ba57397689/filelock-4.2.10.tar.gz", hash = "sha256:fcc3c0cb8bfe7f4b3bb0e231c04b15dbad068cb3c2515f343d8fde4dce93bd5d", size = 670595, upload-time = "2026-11-09T18:58:00.54Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ef/90/5d0096a325aa0f83ba7a3968bfb485b67e32c947bdf9cd0fcb4b485be718/filelock-4.2.10-py3-none-any.whl", hash = "sha256:9479aaeb4db20b5a53e3da28493edd24720b66b8a0b84030aa56ccdf243d6857", size = 218040, upload-time = "2026-11-09T18:57:59.088Z" },
+]
+
+[[package]]
+name = "genefoundry-core"
+version = "0.2.0"
+source = { url = "https://github.com/berntpopp/genefoundry-core/releases/download/v0.2.0/genefoundry_core-0.2.0-py3-none-any.whl" }
+dependencies = [
+    { name = "fastmcp" },
+    { name = "httpx" },
+    { name = "pydantic" },
+    { name = "structlog" },
+]
+wheels = [
+    { url = "https://github.com/berntpopp/genefoundry-core/releases/download/v0.2.0/genefoundry_core-0.2.0-py3-none-any.whl", hash = "sha256:74e2b6cfbf08106e53487ddb45352a8130d6221585c346650e8d34c1d71bae00" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastmcp", specifier = ">=4.2.2,<5.0.0" },
+    { name = "httpx", specifier = ">=0.28.0,<1.0.0" },
+    { name = "pydantic", specifier = ">=2.10.0,<3.0.0" },
+    { name = "structlog", specifier = ">=24.4.0,<27.0.0" },
 ]
 
 [[package]]

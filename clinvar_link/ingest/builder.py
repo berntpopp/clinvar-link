@@ -647,6 +647,9 @@ def build_database(
             # journal_mode=OFF leaves no rollback journal; reset to DELETE so the
             # file is in a clean state that opens cleanly read-only.
             conn.execute("PRAGMA journal_mode=DELETE")
+            from genefoundry_core.sqlite_pool import finalize_readonly_db
+
+            finalize_readonly_db(conn)
             conn.commit()
             variant_count = len(emitted)
             release = release_date or last_modified

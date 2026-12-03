@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "clinvar-link"
-version = "0.12.3"
+version = "0.12.4"
 description = "MCP server grounding variant-pathogenicity questions in NCBI ClinVar."
 readme = "README.md"
 authors = [{ name = "Bernt Popp" }]
@@ -32,6 +32,7 @@ dependencies = [
     "typer>=0.27.2,<1.0.0",
     "mcp[cli]>=2.3.0,<3.0.0",
     "fastmcp>=4.2.2,<5.0.0",
+    "genefoundry-core>=0.2.0,<1.0.0",
     "asgi-correlation-id>=5.0.1,<6.0.0",
     "pyyaml>=6.0,<7.0",
     "zstandard>=0.22,<1.0",
@@ -72,6 +73,9 @@ Issues = "https://github.com/berntpopp/clinvar-link/issues"
 # on hatchling's default inclusion of non-.py files inside the package dir
 # (packages = [...]) rather than a force-include map; we match that mechanism so
 # the build does not break before those data files land in a later task.
+[tool.uv.sources]
+genefoundry-core = { url = "https://github.com/berntpopp/genefoundry-core/releases/download/v0.2.0/genefoundry_core-0.2.0-py3-none-any.whl" }
+
 [tool.hatch.build.targets.wheel]
 packages = ["clinvar_link"]
 

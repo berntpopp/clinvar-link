@@ -166,6 +166,7 @@ class ClinVarRepository:
             conn.execute("PRAGMA query_only=ON")
             conn.execute("PRAGMA temp_store=MEMORY")
             conn.execute("PRAGMA cache_size=-4000")
+            conn.execute("PRAGMA mmap_size=134217728")
         except sqlite3.Error as exc:
             conn.close()
             raise ClinVarDataError(
