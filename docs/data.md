@@ -190,11 +190,11 @@ or when the local index is younger than `CLINVAR_LINK_REFRESH_TTL_DAYS`
 default (`CLINVAR_LINK_AUTO_BOOTSTRAP=false`).
 
 In production the refresh path is: a new bundle is published → containers `pull`
-that snapshot (production and NPM pin `bundle-2026-11-16-r2` by exact URL,
+that snapshot (production and NPM pin `bundle-2026-11-30` by exact URL,
 release tag, compressed SHA-256
-`a3f39ee8a34c13ae462e38880fa3fe2ca40f62f21ed458ea51b31db7d1eb662a`, and
+`19c6c9da506277ed32a54663d4dc18ff771fd2aa86fae25668cb3b87a004b1af`, and
 expanded-tree SHA-256
-`fe71401f854fb939e64652fd72a96ea715eba5ec169d069747968cc3dfa62aa5`; see
+`06eb063c5e576da7c118fdde49ff4e2d5dc1be6c48b20caee8a0a7180b3996e6`; see
 [configuration](configuration.md#prebuilt-bundle-distribution)).
 
 ## Licence & citation

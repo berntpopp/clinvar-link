@@ -5,6 +5,16 @@ All notable changes to clinvar-link are documented here.
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-03
+
+### Data
+
+- Pin the refreshed immutable ClinVar bundle `bundle-2026-11-30` (4,712,639 variants, 42,955 genes; `clinvar.sqlite.zst` SHA-256 `19c6c9da...`, expanded tree SHA-256 `06eb063c...`, runtime-v1 identity digest `sha256:0f9d7d74...`).
+
+### Changed
+
+- SQLite performance and hardening: bounded 4-connection pool, batched coordinate lookups, cached schema capability flags, re-vendored fleet conformance gates, and CI & Docker hardening.
+
 ## [0.12.1] - 2026-11-26
 
 ### Fixed

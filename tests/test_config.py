@@ -21,18 +21,18 @@ ROOT = Path(__file__).resolve().parents[1]
 _SHA = "a" * 64
 _EXPANDED_SHA = "b" * 64
 
-CLINVAR_RELEASE_TAG = "bundle-2026-11-16-r2"
+CLINVAR_RELEASE_TAG = "bundle-2026-11-30"
 CLINVAR_BUNDLE_URL = (
     "https://github.com/berntpopp/clinvar-link/releases/download/"
     f"{CLINVAR_RELEASE_TAG}/clinvar.sqlite.zst"
 )
-CLINVAR_COMPRESSED_SHA256 = "a3f39ee8a34c13ae462e38880fa3fe2ca40f62f21ed458ea51b31db7d1eb662a"
-CLINVAR_EXPANDED_SHA256 = "fe71401f854fb939e64652fd72a96ea715eba5ec169d069747968cc3dfa62aa5"
+CLINVAR_COMPRESSED_SHA256 = "19c6c9da506277ed32a54663d4dc18ff771fd2aa86fae25668cb3b87a004b1af"
+CLINVAR_EXPANDED_SHA256 = "06eb063c5e576da7c118fdde49ff4e2d5dc1be6c48b20caee8a0a7180b3996e6"
 # The GeneFoundry runtime-v1 identity digest: sha256 of the canonical identity manifest
 # the init sidecar seals beside the materialized index. It is what /health publishes and
 # what the fleet controller compares against, and it moves only with a data release.
 CLINVAR_DATA_IDENTITY_DIGEST = (
-    "sha256:687ea634e119e2fc7123f36eef9af9bd1f23d27caefe369b4de103c85c816fb5"
+    "sha256:0f9d7d740ceb80587036d3c2969e3c711df8bd5eef3b991bb90b1b8f0df1c5b5"
 )
 CLINVAR_DATA_VOLUME = "clinvar-link-npm_clinvar-data"
 
