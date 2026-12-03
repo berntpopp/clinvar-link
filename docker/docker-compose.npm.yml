@@ -89,6 +89,7 @@ services:
       CLINVAR_LINK_MCP_PORT: 8000
       CLINVAR_LINK_MCP_PATH: /mcp
       CLINVAR_LINK_MCP_ALLOWED_HOSTS: '["localhost","127.0.0.1","::1","clinvar-link.genefoundry.org"]'
+      CLINVAR_LINK_MCP_ALLOWED_ORIGINS: '["https://clinvar-link.genefoundry.org"]'
       CLINVAR_LINK_LOG_LEVEL: ${LOG_LEVEL_API:-INFO}
       CLINVAR_LINK_LOG_FORMAT: json
     # The bundle is materialized by the completed init sidecar. Starting the

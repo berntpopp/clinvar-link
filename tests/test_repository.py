@@ -338,3 +338,196 @@ def test_get_by_hgvs_resolves_non_mane_transcript(repo, repo_with_hgvs):
     # Only NM_ nucleotide expressions are indexed: not LRG_ / NP_ / LRG_p.
     assert repo_with_hgvs.get_by_hgvs("LRG_292t1:c.5266dup") is None
     assert repo_with_hgvs.get_by_hgvs("NP_009231.2:p.Gln1777fs") is None
+
+
+def test_table_presence_flags_cached_at_init(built_db):
+    from clinvar_link.data.repository import ClinVarRepository
+
+    r = ClinVarRepository(built_db)
+    expected = (r.has_citations(), r.has_submissions(), r.has_somatic())
+    r.close()
+    # Must read cached booleans without touching SQLite again.
+    assert (r.has_citations(), r.has_submissions(), r.has_somatic()) == expected
+
+
+def test_somatic_where_uses_indexed_gene_subquery():
+    from clinvar_link.data.repository import ClinVarRepository
+
+    where, params = ClinVarRepository._somatic_where("brca1", None, None, None)
+    assert "gene_index" in where
+    assert "UPPER(v.gene_symbol)" not in where
+    assert params == ["BRCA1"]
+
+
+def test_multi_row_queries_batch_coordinate_lookups(built_db):
+    from clinvar_link.data.repository import ClinVarRepository
+
+    r = ClinVarRepository(built_db)
+    try:
+        statements: list[str] = []
+        with r._connection() as conn:
+            conn.set_trace_callback(statements.append)
+            try:
+                rows = r.variants_by_gene("BRCA1", limit=50)
+            finally:
+                conn.set_trace_callback(None)
+        assert len(rows) > 1
+        assert all(isinstance(row["coordinates"], list) for row in rows)
+        coord_queries = [s for s in statements if "variant_coordinate" in s]
+        assert len(coord_queries) == 1
+
+        statements.clear()
+        with r._connection() as conn:
+            conn.set_trace_callback(statements.append)
+            try:
+                search_rows = r.search("BRCA1", limit=50)
+            finally:
+                conn.set_trace_callback(None)
+        assert len(search_rows) > 1
+        coord_queries = [s for s in statements if "variant_coordinate" in s]
+        assert len(coord_queries) == 1
+    finally:
+        r.close()
+
+
+def test_bounded_pool_caps_connections_and_closes_safely(built_db):
+    import concurrent.futures
+    import threading
+
+    from clinvar_link.data.repository import ClinVarRepository
+    from clinvar_link.exceptions import ClinVarDataError
+
+    r = ClinVarRepository(built_db)
+    try:
+        with r._connection() as conn:
+            assert conn.execute("PRAGMA query_only").fetchone()[0] == 1
+            assert conn.execute("PRAGMA temp_store").fetchone()[0] == 2
+            assert conn.execute("PRAGMA cache_size").fetchone()[0] == -4000
+
+        barrier = threading.Barrier(8)
+
+        def worker(vid: int) -> int | None:
+            barrier.wait()
+            rec = r.get_by_variation_id(vid)
+            return rec["variation_id"] if rec else None
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+            results = list(ex.map(worker, [100001 + (i % 5) for i in range(40)]))
+
+        assert len(results) == 40
+        assert r._created <= 4
+
+        # Closing while a connection is checked out must close it cleanly on return.
+        in_checkout = threading.Event()
+        release = threading.Event()
+
+        def hold() -> None:
+            with r._connection() as conn:
+                in_checkout.set()
+                release.wait(timeout=5)
+                assert conn.execute("SELECT 1").fetchone()[0] == 1
+
+        t = threading.Thread(target=hold)
+        t.start()
+        assert in_checkout.wait(timeout=5)
+        r.close()
+        release.set()
+        t.join(timeout=5)
+
+        with pytest.raises(ClinVarDataError, match="closed"):
+            r.get_by_variation_id(100001)
+    finally:
+        r.close()
+
+
+def test_corrupt_or_truncated_db_raises_clinvar_data_error(tmp_path):
+    from clinvar_link.data.repository import ClinVarRepository
+    from clinvar_link.exceptions import ClinVarDataError
+
+    bad_db = tmp_path / "corrupt.sqlite"
+    bad_db.write_bytes(b"not a valid sqlite database header" * 4)
+    with pytest.raises(ClinVarDataError):
+        ClinVarRepository(bad_db)
+
+
+def test_pool_close_wakes_blocked_waiters_without_hanging(built_db):
+    import threading
+
+    from clinvar_link.data.repository import ClinVarRepository
+    from clinvar_link.exceptions import ClinVarDataError
+
+    repo = ClinVarRepository(built_db)
+    held = threading.Barrier(4 + 1)
+    release_holders = threading.Event()
+    waiter_started = threading.Barrier(2 + 1)
+    waiter_errors: list[BaseException] = []
+
+    def holder() -> None:
+        with repo._connection():
+            held.wait(timeout=5)
+            release_holders.wait(timeout=5)
+
+    def waiter() -> None:
+        waiter_started.wait(timeout=5)
+        try:
+            with repo._connection():
+                pass
+        except ClinVarDataError as exc:
+            waiter_errors.append(exc)
+
+    holders = [threading.Thread(target=holder) for _ in range(4)]
+    waiters = [threading.Thread(target=waiter) for _ in range(2)]
+    for t in holders:
+        t.start()
+    held.wait(timeout=5)
+    for t in waiters:
+        t.start()
+    waiter_started.wait(timeout=5)
+
+    threading.Event().wait(0.05)
+    repo.close()
+
+    for t in waiters:
+        t.join(timeout=3.0)
+        assert not t.is_alive(), "blocked waiter hung after repo.close()"
+
+    release_holders.set()
+    for t in holders:
+        t.join(timeout=3.0)
+        assert not t.is_alive()
+
+    assert len(waiter_errors) == 2
+
+
+def test_somatic_gene_filter_uses_gene_index_matching_search_semantics(tmp_path):
+    """_somatic_where filters via gene_index (case-insensitive, supports multi-gene rows)."""
+    import shutil
+    import sqlite3
+
+    from clinvar_link.config import Settings
+    from clinvar_link.data.repository import ClinVarRepository
+    from clinvar_link.ingest.builder import build_database
+
+    fixtures = Path(__file__).parent / "fixtures"
+    cfg = Settings(DATA_DIR=tmp_path / "som", DB_FILENAME="som.sqlite")
+    build_database(cfg, source_path=fixtures / "variant_summary_somatic.txt")
+    # Add a secondary gene_index entry on BRAF V600E (13961) to prove gene_index is used
+    # rather than exact v.gene_symbol equality, matching search()'s gene_symbol filter.
+    db_copy = tmp_path / "som_multi.sqlite"
+    shutil.copy2(cfg.db_path, db_copy)
+    with sqlite3.connect(db_copy) as conn:
+        conn.execute(
+            "INSERT INTO gene_index (gene_symbol_upper, variation_id) VALUES (?, ?)",
+            ("COGENE", 13961),
+        )
+    repo = ClinVarRepository(db_copy)
+    try:
+        somatic_rows, total = repo.search_somatic(
+            gene="cogene", impact=None, oncogenicity=None, tumour=None, limit=10, offset=0
+        )
+        search_rows = repo.search("", gene_symbol="cogene", limit=10)
+        assert total == 1
+        assert [r["variation_id"] for r in somatic_rows] == [13961]
+        assert [r["variation_id"] for r in search_rows] == [13961]
+    finally:
+        repo.close()

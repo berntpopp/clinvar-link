@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import functools
 import json
+import queue
 import re
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Concatenate
 
@@ -76,24 +78,24 @@ def _bounded[**P, R](
 
     @functools.wraps(fn)
     def wrapper(self: ClinVarRepository, *args: P.args, **kwargs: P.kwargs) -> R:
-        conn = self._conn
-        end = time.monotonic() + SEARCH_DEADLINE_S
-        conn.set_progress_handler(lambda: time.monotonic() > end, _PROGRESS_OPS)
-        try:
-            return fn(self, *args, **kwargs)
-        except sqlite3.OperationalError as exc:
-            if str(exc) != "interrupted":
-                raise
-            raise ToolInputError(
-                "search exceeded its time limit",
-                field="query",
-                public_reason=(
-                    "matches too broadly to search in time; add more specific terms "
-                    "or a gene_symbol / classification filter"
-                ),
-            ) from exc
-        finally:
-            conn.set_progress_handler(None, 0)
+        with self._connection() as conn:
+            end = time.monotonic() + SEARCH_DEADLINE_S
+            conn.set_progress_handler(lambda: time.monotonic() > end, _PROGRESS_OPS)
+            try:
+                return fn(self, *args, **kwargs)
+            except sqlite3.OperationalError as exc:
+                if str(exc) != "interrupted":
+                    raise
+                raise ToolInputError(
+                    "search exceeded its time limit",
+                    field="query",
+                    public_reason=(
+                        "matches too broadly to search in time; add more specific terms "
+                        "or a gene_symbol / classification filter"
+                    ),
+                ) from exc
+            finally:
+                conn.set_progress_handler(None, 0)
 
     return wrapper
 
@@ -109,51 +111,194 @@ class ClinVarRepository:
         "variation_id": "v.variation_id",
     }
 
+    _POOL_SIZE = 4
+    _CLOSE_WAIT_S = 0.05
+
     def __init__(self, db_path: Path | str) -> None:
-        """Open a read-only connection to the ClinVar database (one per thread, #141)."""
+        """Open a bounded read-only connection pool to the ClinVar database."""
         self._path = Path(db_path)
         if not self._path.exists():
             raise ClinVarDataError(
                 f"ClinVar database not found at {self._path}. "
                 "Build it with the clinvar-link ingest CLI."
             )
+        self._pool_size = self._POOL_SIZE
+        self._pool: queue.LifoQueue[sqlite3.Connection] = queue.LifoQueue(maxsize=self._pool_size)
+        self._pool_lock = threading.Lock()
+        self._created = 0
+        self._closed = False
         self._local = threading.local()
-        self._all_conns: list[sqlite3.Connection] = []
-        self._all_conns_lock = threading.Lock()
-        self._open()  # fail at startup, not on the first query
+        self._compat_conn: sqlite3.Connection | None = None
 
-    @property
-    def _conn(self) -> sqlite3.Connection:
-        """This thread's own connection: a sqlite3 connection is never shared across threads."""
-        conn: sqlite3.Connection | None = getattr(self._local, "conn", None)
-        return conn if conn is not None else self._open()
-
-    def _open(self) -> sqlite3.Connection:
+        conn = self._open_conn()  # fail at startup, not on the first query
+        self._created = 1
         try:
-            # check_same_thread=False only so close() can release every thread's connection.
-            conn = sqlite3.connect(f"file:{self._path}?mode=ro", uri=True, check_same_thread=False)
+            tables = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' "
+                    "AND name IN ('variant_citation', 'submission', 'somatic_assertion')"
+                ).fetchall()
+            }
+            self._has_citations = "variant_citation" in tables
+            self._has_submissions = "submission" in tables
+            self._has_somatic = "somatic_assertion" in tables
+        except sqlite3.Error as exc:
+            conn.close()
+            self._created = 0
+            raise ClinVarDataError(
+                f"Cannot inspect ClinVar database at {self._path}: {exc}."
+            ) from exc
+        except Exception:
+            conn.close()
+            self._created = 0
+            raise
+        self._pool.put(conn)
+
+    def _open_conn(self) -> sqlite3.Connection:
+        try:
+            uri = f"{self._path.resolve().as_uri()}?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
         except sqlite3.Error as exc:  # pragma: no cover - rare OS-level failure
             raise ClinVarDataError(f"Cannot open ClinVar database at {self._path}: {exc}.") from exc
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA query_only=ON")
-        with self._all_conns_lock:
-            self._all_conns.append(conn)
-        self._local.conn = conn
+        try:
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("PRAGMA temp_store=MEMORY")
+            conn.execute("PRAGMA cache_size=-4000")
+        except sqlite3.Error as exc:
+            conn.close()
+            raise ClinVarDataError(
+                f"Cannot configure ClinVar database at {self._path}: {exc}."
+            ) from exc
         return conn
+
+    def _is_closed(self) -> bool:
+        return self._closed
+
+    @contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        """Borrow a pooled read-only connection (re-entrant within the same thread)."""
+        active: sqlite3.Connection | None = getattr(self._local, "conn", None)
+        if active is not None:
+            yield active
+            return
+
+        conn: sqlite3.Connection | None = None
+        need_create = False
+        with self._pool_lock:
+            if self._is_closed():
+                raise ClinVarDataError("ClinVar repository is closed.")
+            try:
+                conn = self._pool.get_nowait()
+            except queue.Empty:
+                if self._created < self._pool_size:
+                    self._created += 1
+                    need_create = True
+
+        if conn is None:
+            if need_create:
+                try:
+                    conn = self._open_conn()
+                except Exception:
+                    with self._pool_lock:
+                        self._created -= 1
+                    raise
+                with self._pool_lock:
+                    if self._is_closed():
+                        conn.close()
+                        raise ClinVarDataError("ClinVar repository is closed.")
+            else:
+                while True:
+                    try:
+                        conn = self._pool.get(timeout=self._CLOSE_WAIT_S)
+                        break
+                    except queue.Empty:
+                        with self._pool_lock:
+                            if self._is_closed():
+                                raise ClinVarDataError("ClinVar repository is closed.") from None
+                with self._pool_lock:
+                    if self._is_closed():
+                        conn.close()
+                        raise ClinVarDataError("ClinVar repository is closed.")
+
+        self._local.conn = conn
+        try:
+            yield conn
+        finally:
+            self._local.conn = None
+            with self._pool_lock:
+                if self._is_closed():
+                    conn.close()
+                else:
+                    self._pool.put(conn)
+
+    @property
+    def _conn(self) -> sqlite3.Connection:
+        """Compatibility accessor: active checked-out conn, or a lazy read-only conn for tests."""
+        active: sqlite3.Connection | None = getattr(self._local, "conn", None)
+        if active is not None:
+            return active
+        with self._pool_lock:
+            if self._closed:
+                raise ClinVarDataError("ClinVar repository is closed.")
+            if self._compat_conn is None:
+                self._compat_conn = self._open_conn()
+            return self._compat_conn
 
     # -- row decoding ----------------------------------------------------------
 
-    def _coordinates(self, vid: int) -> list[dict[str, Any]]:
+    def _coordinates(
+        self, vid: int, conn: sqlite3.Connection | None = None
+    ) -> list[dict[str, Any]]:
         """Return per-assembly coordinate dicts for a variant (GRCh38 first)."""
-        rows = self._conn.execute(
-            "SELECT * FROM variant_coordinate WHERE variation_id = ?",
-            (vid,),
-        ).fetchall()
+        if conn is not None:
+            rows = conn.execute(
+                "SELECT * FROM variant_coordinate WHERE variation_id = ?",
+                (vid,),
+            ).fetchall()
+        else:
+            with self._connection() as pooled:
+                rows = pooled.execute(
+                    "SELECT * FROM variant_coordinate WHERE variation_id = ?",
+                    (vid,),
+                ).fetchall()
         coords = [dict(r) for r in rows]
         coords.sort(key=lambda c: _ASSEMBLY_ORDER.get(c.get("assembly", ""), 99))
         return coords
 
-    def _row_to_variant(self, row: sqlite3.Row) -> dict[str, Any]:
+    def _coordinates_by_vids(
+        self, vids: list[int], conn: sqlite3.Connection | None = None
+    ) -> dict[int, list[dict[str, Any]]]:
+        """Batch-fetch per-assembly coordinate dicts for many variants (GRCh38 first)."""
+        if not vids:
+            return {}
+        unique_vids = list(dict.fromkeys(vids))
+        grouped: dict[int, list[dict[str, Any]]] = {}
+
+        def _fetch(db: sqlite3.Connection) -> None:
+            for start in range(0, len(unique_vids), 900):
+                chunk = unique_vids[start : start + 900]
+                marks = ", ".join("?" for _ in chunk)
+                rows = db.execute(
+                    f"SELECT * FROM variant_coordinate WHERE variation_id IN ({marks})",  # noqa: S608
+                    chunk,
+                ).fetchall()
+                for row in rows:
+                    grouped.setdefault(int(row["variation_id"]), []).append(dict(row))
+
+        if conn is not None:
+            _fetch(conn)
+        else:
+            with self._connection() as pooled:
+                _fetch(pooled)
+
+        for coords in grouped.values():
+            coords.sort(key=lambda c: _ASSEMBLY_ORDER.get(c.get("assembly", ""), 99))
+        return grouped
+
+    @staticmethod
+    def _decode_variant_row(row: sqlite3.Row, coords: list[dict[str, Any]]) -> dict[str, Any]:
         """Convert a ``variant`` Row to a dict, decoding JSON and attaching coords."""
         record: dict[str, Any] = {}
         for key in row.keys():  # noqa: SIM118 - sqlite3.Row.keys() needed for names
@@ -162,15 +307,34 @@ class ClinVarRepository:
                 record[key] = json.loads(value) if value else []
             else:
                 record[key] = value
-        record["coordinates"] = self._coordinates(int(row["variation_id"]))
+        record["coordinates"] = coords
         return record
+
+    def _row_to_variant(
+        self, row: sqlite3.Row, conn: sqlite3.Connection | None = None
+    ) -> dict[str, Any]:
+        """Convert a ``variant`` Row to a dict, decoding JSON and attaching coords."""
+        return self._decode_variant_row(row, self._coordinates(int(row["variation_id"]), conn=conn))
+
+    def _rows_to_variants(
+        self, rows: list[sqlite3.Row], conn: sqlite3.Connection | None = None
+    ) -> list[dict[str, Any]]:
+        """Convert multiple ``variant`` rows with a single batched coordinate query."""
+        if not rows:
+            return []
+        vids = [int(r["variation_id"]) for r in rows]
+        coords_map = self._coordinates_by_vids(vids, conn=conn)
+        return [
+            self._decode_variant_row(r, coords_map.get(int(r["variation_id"]), [])) for r in rows
+        ]
 
     # -- direct lookups --------------------------------------------------------
 
     def get_by_variation_id(self, vid: int) -> dict[str, Any] | None:
         """Return the canonical variant for a VariationID, or ``None``."""
-        row = self._conn.execute("SELECT * FROM variant WHERE variation_id = ?", (vid,)).fetchone()
-        return self._row_to_variant(row) if row is not None else None
+        with self._connection() as conn:
+            row = conn.execute("SELECT * FROM variant WHERE variation_id = ?", (vid,)).fetchone()
+            return self._row_to_variant(row, conn=conn) if row is not None else None
 
     def get_by_vcv(self, vcv: str) -> dict[str, Any] | None:
         """Return a variant by VCV accession; handles ``VCV000012345`` or ``12345``."""
@@ -190,23 +354,24 @@ class ClinVarRepository:
         ``lookup_sql`` selects ``variation_id`` from a lookup table aliased ``k``; picking one of
         several records (MLH1 rs267607823 is a VUS and a pathogenic allele) would be a guess.
         """
-        vids = [
-            row[0]
-            for row in self._conn.execute(
-                # lookup_sql is one of this class's constant clauses; values bind as params.
-                f"SELECT DISTINCT k.variation_id {lookup_sql} "  # noqa: S608
-                "AND EXISTS (SELECT 1 FROM variant v WHERE v.variation_id = k.variation_id) "
-                f"ORDER BY k.variation_id LIMIT {MAX_CANDIDATES + 1}",
-                params,
-            )
-        ]
-        if len(vids) > 1:
-            raise AmbiguousIdentifierError(
-                f"lookup key held by {len(vids)}+ records",
-                [f"VCV{vid:09d}" for vid in vids[:MAX_CANDIDATES]],
-                more=len(vids) > MAX_CANDIDATES,
-            )
-        return self.get_by_variation_id(vids[0]) if vids else None
+        with self._connection() as conn:
+            vids = [
+                row[0]
+                for row in conn.execute(
+                    # lookup_sql is one of this class's constant clauses; values bind as params.
+                    f"SELECT DISTINCT k.variation_id {lookup_sql} "  # noqa: S608
+                    "AND EXISTS (SELECT 1 FROM variant v WHERE v.variation_id = k.variation_id) "
+                    f"ORDER BY k.variation_id LIMIT {MAX_CANDIDATES + 1}",
+                    params,
+                )
+            ]
+            if len(vids) > 1:
+                raise AmbiguousIdentifierError(
+                    f"lookup key held by {len(vids)}+ records",
+                    [f"VCV{vid:09d}" for vid in vids[:MAX_CANDIDATES]],
+                    more=len(vids) > MAX_CANDIDATES,
+                )
+            return self.get_by_variation_id(vids[0]) if vids else None
 
     def get_by_rsid(self, rsid: int) -> dict[str, Any] | None:
         """Return the variant linked to a dbSNP rsid, ``None``, or raise if several are."""
@@ -323,8 +488,9 @@ class ClinVarRepository:
                 "ORDER BY rank, v.variation_id LIMIT ? OFFSET ?"
             )
             try:
-                rows = self._conn.execute(sql, (match, *filter_params, limit, offset)).fetchall()
-                return [self._row_to_variant(r) for r in rows]
+                with self._connection() as conn:
+                    rows = conn.execute(sql, (match, *filter_params, limit, offset)).fetchall()
+                    return self._rows_to_variants(rows, conn=conn)
             except sqlite3.Error as exc:
                 if str(exc) == "interrupted":  # deadline hit: never fall back to a slower scan
                     raise
@@ -357,8 +523,9 @@ class ClinVarRepository:
             f"{filter_sql} "
             "ORDER BY v.star_rating DESC, v.variation_id LIMIT ? OFFSET ?"
         )
-        rows = self._conn.execute(sql, (pattern, pattern, *filter_params, limit, offset)).fetchall()
-        return [self._row_to_variant(r) for r in rows]
+        with self._connection() as conn:
+            rows = conn.execute(sql, (pattern, pattern, *filter_params, limit, offset)).fetchall()
+            return self._rows_to_variants(rows, conn=conn)
 
     @_bounded
     def count_search(
@@ -398,7 +565,8 @@ class ClinVarRepository:
             params: list[Any] = [match, *filter_params]
             sql, params = self._wrap_count(base, params, count_exact_max)
             try:
-                row = self._conn.execute(sql, tuple(params)).fetchone()
+                with self._connection() as conn:
+                    row = conn.execute(sql, tuple(params)).fetchone()
                 return _capped(int(row["n"]) if row is not None else 0)
             except sqlite3.Error as exc:
                 if str(exc) == "interrupted":  # deadline hit: never fall back to a slower scan
@@ -412,7 +580,8 @@ class ClinVarRepository:
         )
         params = [pattern, pattern, *filter_params]
         sql, params = self._wrap_count(base, params, count_exact_max)
-        row = self._conn.execute(sql, tuple(params)).fetchone()
+        with self._connection() as conn:
+            row = conn.execute(sql, tuple(params)).fetchone()
         return _capped(int(row["n"]) if row is not None else 0)
 
     @staticmethod
@@ -481,8 +650,9 @@ class ClinVarRepository:
             "ON v.variation_id = g.variation_id "
             f"WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?"
         )
-        rows = self._conn.execute(sql, (*params, limit, offset)).fetchall()
-        return [self._row_to_variant(r) for r in rows]
+        with self._connection() as conn:
+            rows = conn.execute(sql, (*params, limit, offset)).fetchall()
+            return self._rows_to_variants(rows, conn=conn)
 
     def count_variants_by_gene(
         self,
@@ -501,7 +671,8 @@ class ClinVarRepository:
             "ON v.variation_id = g.variation_id "
             f"WHERE {where}"
         )
-        row = self._conn.execute(sql, tuple(params)).fetchone()
+        with self._connection() as conn:
+            row = conn.execute(sql, tuple(params)).fetchone()
         return int(row["n"]) if row is not None else 0
 
     @staticmethod
@@ -526,49 +697,46 @@ class ClinVarRepository:
 
     def has_citations(self) -> bool:
         """True if this index carries ``variant_citation`` (bundles before v0.6.0 do not)."""
-        row = self._conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'variant_citation'"
-        ).fetchone()
-        return row is not None
+        return self._has_citations
 
     def citations(self, vid: int, *, limit: int) -> tuple[list[dict[str, str]], int]:
         """Return (up to ``limit`` citations, total count) for one variant."""
-        rows = self._conn.execute(
-            "SELECT source, citation_id FROM variant_citation WHERE variation_id = ? "
-            "ORDER BY source, citation_id LIMIT ?",
-            (vid, limit),
-        ).fetchall()
-        total = self._conn.execute(
-            "SELECT COUNT(*) AS n FROM variant_citation WHERE variation_id = ?", (vid,)
-        ).fetchone()
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT source, citation_id FROM variant_citation WHERE variation_id = ? "
+                "ORDER BY source, citation_id LIMIT ?",
+                (vid, limit),
+            ).fetchall()
+            total = conn.execute(
+                "SELECT COUNT(*) AS n FROM variant_citation WHERE variation_id = ?", (vid,)
+            ).fetchone()
         return [{"source": r["source"], "id": r["citation_id"]} for r in rows], int(total["n"])
 
     def variants_by_pmid(self, pmid: str, *, limit: int, offset: int) -> list[dict[str, Any]]:
         """Return the variants whose submissions cite PubMed ``pmid`` (highest stars first)."""
-        rows = self._conn.execute(
-            "SELECT v.* FROM variant v WHERE v.variation_id IN ("
-            "SELECT variation_id FROM variant_citation WHERE citation_id = ? AND source = 'PubMed'"
-            ") ORDER BY v.star_rating DESC, v.variation_id LIMIT ? OFFSET ?",
-            (pmid, limit, offset),
-        ).fetchall()
-        return [self._row_to_variant(r) for r in rows]
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT v.* FROM variant v WHERE v.variation_id IN ("
+                "SELECT variation_id FROM variant_citation WHERE citation_id = ? AND source = 'PubMed'"
+                ") ORDER BY v.star_rating DESC, v.variation_id LIMIT ? OFFSET ?",
+                (pmid, limit, offset),
+            ).fetchall()
+            return self._rows_to_variants(rows, conn=conn)
 
     def count_by_pmid(self, pmid: str) -> int:
         """Return how many variants cite PubMed ``pmid``."""
-        row = self._conn.execute(
-            "SELECT COUNT(*) AS n FROM variant_citation WHERE citation_id = ? AND source = 'PubMed'",
-            (pmid,),
-        ).fetchone()
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM variant_citation WHERE citation_id = ? AND source = 'PubMed'",
+                (pmid,),
+            ).fetchone()
         return int(row["n"]) if row is not None else 0
 
     # -- submissions (VCV XML, #122) -------------------------------------------
 
     def has_submissions(self) -> bool:
         """True if this index carries ``submission`` (bundles before v0.7.0 do not)."""
-        row = self._conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'submission'"
-        ).fetchone()
-        return row is not None
+        return self._has_submissions
 
     @staticmethod
     def _submission(row: sqlite3.Row) -> dict[str, Any]:
@@ -579,9 +747,10 @@ class ClinVarRepository:
 
     def submissions_for_variant(self, vid: int) -> list[dict[str, Any]]:
         """Return every indexed (allow-listed) submission on one variant, by SCV."""
-        rows = self._conn.execute(
-            "SELECT * FROM submission WHERE variation_id = ? ORDER BY scv", (vid,)
-        ).fetchall()
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM submission WHERE variation_id = ? ORDER BY scv", (vid,)
+            ).fetchall()
         return [self._submission(r) for r in rows]
 
     def resolve_gene(self, gene_symbol: str) -> dict[str, Any]:
@@ -598,43 +767,45 @@ class ClinVarRepository:
             "resolved_via": None,
             "matched_symbols": [query],
         }
-        try:
-            rows = self._conn.execute(
-                "SELECT DISTINCT hgnc_id, approved_symbol, kind FROM gene_alias "
-                "WHERE symbol_upper = ?",
-                (query,),
-            ).fetchall()
-        except sqlite3.OperationalError:  # an index without gene_alias: exact symbol only
-            return out
-        for kind in ("approved", "previous", "alias"):
-            hits = {(r["hgnc_id"], r["approved_symbol"]) for r in rows if r["kind"] == kind}
-            if len(hits) == 1:
-                ((hgnc_id, approved),) = hits
-                symbols = self._conn.execute(
-                    "SELECT symbol_upper FROM gene_alias WHERE hgnc_id = ? "
-                    "AND kind IN ('approved', 'previous') ORDER BY kind, symbol_upper",
-                    (hgnc_id,),
+        with self._connection() as conn:
+            try:
+                rows = conn.execute(
+                    "SELECT DISTINCT hgnc_id, approved_symbol, kind FROM gene_alias "
+                    "WHERE symbol_upper = ?",
+                    (query,),
                 ).fetchall()
-                out.update(
-                    hgnc_id=hgnc_id,
-                    approved_symbol=approved,
-                    resolved_via=f"{kind}_symbol",
-                    matched_symbols=list(dict.fromkeys([query, *(r[0] for r in symbols)])),
-                )
-                break
-            if hits:  # ambiguous at this level: never guess between genes
-                break
+            except sqlite3.OperationalError:  # an index without gene_alias: exact symbol only
+                return out
+            for kind in ("approved", "previous", "alias"):
+                hits = {(r["hgnc_id"], r["approved_symbol"]) for r in rows if r["kind"] == kind}
+                if len(hits) == 1:
+                    ((hgnc_id, approved),) = hits
+                    symbols = conn.execute(
+                        "SELECT symbol_upper FROM gene_alias WHERE hgnc_id = ? "
+                        "AND kind IN ('approved', 'previous') ORDER BY kind, symbol_upper",
+                        (hgnc_id,),
+                    ).fetchall()
+                    out.update(
+                        hgnc_id=hgnc_id,
+                        approved_symbol=approved,
+                        resolved_via=f"{kind}_symbol",
+                        matched_symbols=list(dict.fromkeys([query, *(r[0] for r in symbols)])),
+                    )
+                    break
+                if hits:  # ambiguous at this level: never guess between genes
+                    break
         return out
 
     def symbol_for_hgnc_id(self, hgnc_id: str) -> str | None:
         """Return the approved symbol of an HGNC id, or None (also for an index without HGNC)."""
-        try:
-            row = self._conn.execute(
-                "SELECT approved_symbol FROM gene_alias WHERE hgnc_id = ? AND kind = 'approved'",
-                (hgnc_id,),
-            ).fetchone()
-        except sqlite3.OperationalError:
-            return None
+        with self._connection() as conn:
+            try:
+                row = conn.execute(
+                    "SELECT approved_symbol FROM gene_alias WHERE hgnc_id = ? AND kind = 'approved'",
+                    (hgnc_id,),
+                ).fetchone()
+            except sqlite3.OperationalError:
+                return None
         return row[0] if row else None
 
     def _gene_submission_where(self, symbols: list[str], submitter: str) -> tuple[str, list[Any]]:
@@ -650,39 +821,39 @@ class ClinVarRepository:
     ) -> list[dict[str, Any]]:
         """Return one submitter's submissions on any of ``symbols`` (VariationID, SCV order)."""
         where, params = self._gene_submission_where(symbols, submitter)
-        rows = self._conn.execute(
-            f"SELECT s.* FROM submission s WHERE {where} "  # noqa: S608
-            "ORDER BY s.variation_id, s.scv LIMIT ? OFFSET ?",
-            [*params, limit, offset],
-        ).fetchall()
+        with self._connection() as conn:
+            rows = conn.execute(
+                f"SELECT s.* FROM submission s WHERE {where} "  # noqa: S608
+                "ORDER BY s.variation_id, s.scv LIMIT ? OFFSET ?",
+                [*params, limit, offset],
+            ).fetchall()
         return [self._submission(r) for r in rows]
 
     def count_submissions_by_gene(self, symbols: list[str], submitter: str) -> int:
         """Return how many of one submitter's submissions are on any of ``symbols``."""
         where, params = self._gene_submission_where(symbols, submitter)
-        row = self._conn.execute(
-            f"SELECT COUNT(*) AS n FROM submission s WHERE {where}",  # noqa: S608
-            params,
-        ).fetchone()
+        with self._connection() as conn:
+            row = conn.execute(
+                f"SELECT COUNT(*) AS n FROM submission s WHERE {where}",  # noqa: S608
+                params,
+            ).fetchone()
         return int(row["n"])
 
     # -- somatic classifications (variant_summary cols 35-40 + VCV XML SCVs) ----
 
     def has_somatic(self) -> bool:
         """True if this index carries the somatic tables (bundles before v0.9.0 do not)."""
-        row = self._conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'somatic_assertion'"
-        ).fetchone()
-        return row is not None
+        return self._has_somatic
 
     def somatic_assertions(self, vids: list[int]) -> dict[int, list[dict[str, Any]]]:
         """Return the somatic SCVs of each variant (JSON columns decoded), keyed by VariationID."""
         marks = ", ".join("?" for _ in vids)
-        rows = self._conn.execute(
-            f"SELECT * FROM somatic_assertion WHERE variation_id IN ({marks}) "  # noqa: S608
-            "ORDER BY classification, scv",
-            vids,
-        ).fetchall()
+        with self._connection() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM somatic_assertion WHERE variation_id IN ({marks}) "  # noqa: S608
+                "ORDER BY classification, scv",
+                vids,
+            ).fetchall()
         out: dict[int, list[dict[str, Any]]] = {}
         for row in rows:
             rec = dict(row)
@@ -695,17 +866,19 @@ class ClinVarRepository:
 
     def somatic_classification(self, vid: int) -> dict[str, Any] | None:
         """Return the flat somatic aggregates of one variant, or None when it has none."""
-        row = self._conn.execute(
-            "SELECT * FROM somatic_classification WHERE variation_id = ?", (vid,)
-        ).fetchone()
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM somatic_classification WHERE variation_id = ?", (vid,)
+            ).fetchone()
         return dict(row) if row is not None else None
 
     def tumour_type_known(self, text: str) -> bool:
         """True if any somatic SCV names a tumour type containing ``text`` (case-insensitive)."""
-        row = self._conn.execute(
-            f"SELECT 1 FROM somatic_assertion WHERE {_TUMOUR_MATCH} LIMIT 1",  # noqa: S608
-            (f"%{_like_escape(text)}%", text.upper()),
-        ).fetchone()
+        with self._connection() as conn:
+            row = conn.execute(
+                f"SELECT 1 FROM somatic_assertion WHERE {_TUMOUR_MATCH} LIMIT 1",  # noqa: S608
+                (f"%{_like_escape(text)}%", text.upper()),
+            ).fetchone()
         return row is not None
 
     @staticmethod
@@ -722,7 +895,9 @@ class ClinVarRepository:
             clauses.append("s.variation_id = ?")
             params.append(vid)
         if gene:
-            clauses.append("UPPER(v.gene_symbol) = ?")
+            clauses.append(
+                "v.variation_id IN (SELECT variation_id FROM gene_index WHERE gene_symbol_upper = ?)"
+            )
             params.append(gene.upper())
         if impact:
             clauses.append("s.clinical_impact LIKE ?")
@@ -759,13 +934,14 @@ class ClinVarRepository:
             "FROM somatic_classification s JOIN variant v ON v.variation_id = s.variation_id "
             f"WHERE {where}"
         )
-        total = self._conn.execute(f"SELECT COUNT(*) {base}", params).fetchone()[0]
-        rows = self._conn.execute(
-            f"SELECT s.*, v.vcv_accession, v.gene_symbol, v.name, "
-            f"v.clinical_significance {base} ORDER BY s.clinical_impact IS NULL, "
-            "s.clinical_impact, v.gene_symbol, s.variation_id LIMIT ? OFFSET ?",
-            [*params, limit, offset],
-        ).fetchall()
+        with self._connection() as conn:
+            total = conn.execute(f"SELECT COUNT(*) {base}", params).fetchone()[0]
+            rows = conn.execute(
+                f"SELECT s.*, v.vcv_accession, v.gene_symbol, v.name, "
+                f"v.clinical_significance {base} ORDER BY s.clinical_impact IS NULL, "
+                "s.clinical_impact, v.gene_symbol, s.variation_id LIMIT ? OFFSET ?",
+                [*params, limit, offset],
+            ).fetchall()
         return [dict(r) for r in rows], int(total)
 
     # -- aggregates + provenance -----------------------------------------------
@@ -776,18 +952,20 @@ class ClinVarRepository:
         Used to (a) reject an unknown ``gene_symbol`` filter with not_found instead of an empty
         success, and (b) decide whether a token in free-text search is really a gene symbol.
         """
-        row = self._conn.execute(
-            "SELECT 1 FROM gene_summary WHERE gene_symbol_upper = ? LIMIT 1",
-            ((gene_symbol or "").upper(),),
-        ).fetchone()
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM gene_summary WHERE gene_symbol_upper = ? LIMIT 1",
+                ((gene_symbol or "").upper(),),
+            ).fetchone()
         return row is not None
 
     def gene_summary(self, gene_symbol: str) -> dict[str, Any] | None:
         """Return the precomputed per-gene summary dict, or ``None`` if absent."""
-        row = self._conn.execute(
-            "SELECT summary_json FROM gene_summary WHERE gene_symbol_upper = ?",
-            (gene_symbol.upper(),),
-        ).fetchone()
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT summary_json FROM gene_summary WHERE gene_symbol_upper = ?",
+                (gene_symbol.upper(),),
+            ).fetchone()
         if row is None or row["summary_json"] is None:
             return None
         result: dict[str, Any] = json.loads(row["summary_json"])
@@ -795,12 +973,22 @@ class ClinVarRepository:
 
     def meta(self) -> dict[str, Any] | None:
         """Return build provenance from the ``meta`` table, or ``None``."""
-        row = self._conn.execute("SELECT * FROM meta WHERE id = 1").fetchone()
+        with self._connection() as conn:
+            row = conn.execute("SELECT * FROM meta WHERE id = 1").fetchone()
         return dict(row) if row is not None else None
 
     def close(self) -> None:
-        """Release every thread's database connection."""
-        with self._all_conns_lock:
-            for conn in self._all_conns:
-                conn.close()
-            self._all_conns.clear()
+        """Close all pooled connections; any checked-out connection closes on return."""
+        conns: list[sqlite3.Connection] = []
+        with self._pool_lock:
+            self._closed = True
+            while True:
+                try:
+                    conns.append(self._pool.get_nowait())
+                except queue.Empty:
+                    break
+            if self._compat_conn is not None:
+                conns.append(self._compat_conn)
+                self._compat_conn = None
+        for conn in conns:
+            conn.close()

@@ -398,13 +398,13 @@ class ClinVarService:
         enforce_untrusted_text_limits(fenced)
         # An index built before the citation table existed omits the field rather than
         # claiming the variant is uncited.
-        if response_mode != "minimal" and await asyncio.to_thread(self.repo.has_citations):
+        if response_mode != "minimal" and self.repo.has_citations():
             cites, total = await asyncio.to_thread(
                 self.repo.citations, variant.variation_id, limit=_MAX_CITATIONS
             )
             projected["citations"] = cites
             projected["citation_count"] = total
-        if response_mode != "minimal" and await asyncio.to_thread(self.repo.has_submissions):
+        if response_mode != "minimal" and self.repo.has_submissions():
             subs = await asyncio.to_thread(self.repo.submissions_for_variant, variant.variation_id)
             rows = [submission_row(sub, release, response_mode) for sub in subs]
             enforce_untrusted_text_limits([obj for _, fenced in rows for obj in fenced])
@@ -416,7 +416,7 @@ class ClinVarService:
                 response_mode,
             )
         # Kept apart from the germline classification; an index predating them omits the keys.
-        if await asyncio.to_thread(self.repo.has_somatic):
+        if self.repo.has_somatic():
             blocks, fenced = await self._somatic_blocks(variant.variation_id, response_mode)
             enforce_untrusted_text_limits(fenced, max_objects=_LIST_TOOL_MAX_OBJECTS)
             projected.update(blocks)
@@ -450,7 +450,7 @@ class ClinVarService:
         ``identifier`` narrows to one variant: its somatic detail without get_variant's germline
         payload (traits, citations, OMIM text). A variant without a somatic call is an empty page.
         """
-        if not await asyncio.to_thread(self.repo.has_somatic):
+        if not self.repo.has_somatic():
             raise ClinVarDataError("this ClinVar index predates the somatic tables; re-pull it")
         gene = (gene_symbol or "").strip() or None
         if gene is not None:
@@ -700,7 +700,7 @@ class ClinVarService:
         _ensure_id_type(id_type)
         capped = list(identifiers)[: settings.MAX_PAGE_SIZE]
         release = await self._release_date()
-        has_somatic = await asyncio.to_thread(self.repo.has_somatic)
+        has_somatic = self.repo.has_somatic()
         rows: list[tuple[dict[str, Any], list[UntrustedText]]] = []
         for index, ident in enumerate(capped):
             text = ident.strip() if isinstance(ident, str) else ""
@@ -1151,7 +1151,7 @@ class ClinVarService:
                 field="submitter",
                 public_reason=f"must be one of: {', '.join(SUBMITTERS)}",
             )
-        if not await asyncio.to_thread(self.repo.has_submissions):
+        if not self.repo.has_submissions():
             raise ClinVarDataError("this ClinVar index predates the submission table; re-pull it")
         resolution = await asyncio.to_thread(self.repo.resolve_gene, gene_symbol)
         symbols = resolution["matched_symbols"]
@@ -1195,7 +1195,7 @@ class ClinVarService:
         """List the variants whose ClinVar submissions cite PubMed ``pmid`` (var_citations)."""
         # Shape is enforced by the PubMedId schema pattern; drop its optional 'PMID:' prefix.
         text = pmid.rsplit(":", 1)[-1].strip()
-        if not await asyncio.to_thread(self.repo.has_citations):
+        if not self.repo.has_citations():
             raise ClinVarDataError("this ClinVar index predates the citation table; re-pull it")
         limit = max(1, min(limit, settings.MAX_PAGE_SIZE))
         offset = max(0, offset)

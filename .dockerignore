@@ -27,6 +27,10 @@ build
 *.tsv.gz
 *.jsonl.gz
 data
+datasets/
+corpus/
+output/
+outputs/
 
 # Tests, docs, and coverage output (not needed in the runtime image)
 tests
