@@ -3,7 +3,7 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TRUSTED_BUILDER_SHA = "2cd86e35373cc7b1bdd8686ed9c69ca584b00ed9"  # genefoundry-router v0.10.17
+TRUSTED_BUILDER_SHA = "7cdf9169d2635a75cc5bd3f8c643d9c064d91f79"  # genefoundry-router v0.16.1
 
 
 def test_all_router_reusable_workflows_use_the_exact_trusted_builder() -> None:
