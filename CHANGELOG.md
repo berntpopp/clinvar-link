@@ -5,6 +5,19 @@ All notable changes to clinvar-link are documented here.
 
 ## [Unreleased]
 
+## [0.12.5] - 2026-12-23
+
+### Fixed
+
+- Paging `search_variants` past the last match returns an empty page instead of degrading to unrelated OR/gene-fallback rows with a false fallback notice.
+- An `offset` or VCV accession beyond SQLite's integer range is an empty page / `invalid_input` instead of `internal`.
+- Effect category: a gene symbol containing "ins", "del" or "dup" (e.g. INS) no longer turns non-coding SNVs into `inframe`. Takes effect with the next data build.
+- `refresh` downloads a source again when its local copy is missing instead of failing on every 304.
+
+### Changed
+
+- Adopt `genefoundry-core` v0.2.1, refresh the dependency lock, and bump codeql-action to v4.39.6.
+
 ## [0.12.4] - 2026-12-03
 
 ### Changed

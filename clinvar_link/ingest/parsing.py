@@ -88,6 +88,9 @@ def parse_protein_position(protein_change: str) -> int | None:
     return None
 
 
+_GENE_IN_NAME_RE = re.compile(r"\([^()]*\):")
+
+
 def infer_effect_category(name: str) -> str:
     """Infer variant effect category from HGVS Name notation.
 
@@ -154,10 +157,12 @@ def infer_effect_category(name: str) -> str:
     if _SPLICE_INTRONIC_RE.search(name):
         return "intronic"
 
-    # Check for genomic-level del/dup/ins (no protein change available)
+    # Check for genomic-level del/dup/ins (no protein change available). The parenthesised gene
+    # symbol is not part of the change: every NM_000207.3(INS):c.… would read as an insertion.
     if not protein:
+        change = _GENE_IN_NAME_RE.sub(":", name).lower()
         for pattern in ("del", "dup", "ins"):
-            if pattern in name.lower():
+            if pattern in change:
                 return "inframe"
 
     return "other"

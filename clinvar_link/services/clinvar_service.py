@@ -509,7 +509,7 @@ class ClinVarService:
                 raise DataNotFoundError(f"No ClinVar variant for {identifier!r}")
             vid = found["variation_id"]
         limit = max(1, min(limit, settings.MAX_PAGE_SIZE))
-        offset = max(0, offset)
+        offset = min(max(0, offset), _INT64_MAX)
         rows, total = await asyncio.to_thread(
             lambda: self.repo.search_somatic(
                 vid=vid,
@@ -593,7 +593,7 @@ class ClinVarService:
         if id_type != "auto":
             self._validate_shape(text, id_type)
         if id_type == "vcv":
-            return await asyncio.to_thread(self.repo.get_by_vcv, text)
+            return await self._maybe_vcv(text)
         if id_type == "variation_id":
             return await self._maybe_variation_id(text)
         if id_type == "rsid":
@@ -611,7 +611,7 @@ class ClinVarService:
         if _RSID_RE.match(text):
             return await self._maybe_rsid(text)
         if _VCV_RE.match(text):
-            return await asyncio.to_thread(self.repo.get_by_vcv, text)
+            return await self._maybe_vcv(text)
         if _DIGITS_RE.match(text):
             result = await self._maybe_variation_id(text)
             if result is not None:
@@ -632,6 +632,11 @@ class ClinVarService:
                 "search_variants to locate the record from loose text"
             ),
         )
+
+    async def _maybe_vcv(self, text: str) -> dict[str, Any] | None:
+        """Resolve a VCV accession, rejecting digits SQLite could never store."""
+        _as_sqlite_int(text[3:].split(".", 1)[0], field="identifier")
+        return await asyncio.to_thread(self.repo.get_by_vcv, text)
 
     async def _maybe_variation_id(self, text: str) -> dict[str, Any] | None:
         """Resolve as a VariationID; non-integer input resolves to ``None``."""
@@ -827,7 +832,7 @@ class ClinVarService:
                 public_reason=f"must be one of: {', '.join(sorted(_COUNT_MODES))}",
             )
         limit = max(1, min(limit, settings.MAX_PAGE_SIZE))
-        offset = max(0, offset)
+        offset = min(max(0, offset), _INT64_MAX)
 
         # An explicit gene filter that matches no gene is a not_found, never an empty success.
         if gene_symbol and not await asyncio.to_thread(self.repo.gene_exists, gene_symbol):
@@ -928,7 +933,7 @@ class ClinVarService:
         """Run the match ladder. Returns (rows, mode_used, text_the_count_must_use, has_more)."""
         fetch = limit + 1  # over-fetch by one to compute has_more without a count
 
-        async def _do(mode: str, query_text: str) -> list[dict[str, Any]]:
+        async def _do(mode: str, query_text: str, start: int = offset) -> list[dict[str, Any]]:
             return await asyncio.to_thread(
                 self.repo.search,
                 query_text,
@@ -937,28 +942,29 @@ class ClinVarService:
                 min_stars=min_stars,
                 assembly=assembly,
                 match_mode=mode,
-                limit=fetch,
-                offset=offset,
+                limit=fetch if start == offset else 1,
+                offset=start,
             )
 
         if match_mode != "auto":
             rows = await _do(match_mode, text)
             return rows[:limit], match_mode, text, len(rows) > limit
 
-        rows = await _do("and", text)
-        used, count_text = "and", text
-        if not rows and len(text.split()) >= 2:
-            or_rows = await _do("or", text)
-            if or_rows:
-                rows, used = or_rows, "or_fallback"
-        if not rows and gene_symbol and text.strip():
+        ladder = [("and", "and", text)]
+        if len(text.split()) >= 2:
+            ladder.append(("or", "or_fallback", text))
+        if gene_symbol and text.strip():
             # Nothing in the gene matches the free text at all. Returning zero rows here would
             # be a silent dead end; returning OTHER genes' variants is what produced the OCRL
             # answer to a BRCA1 question. Drop the text, keep the gene, and SAY SO.
-            gene_rows = await _do("and", "")
-            if gene_rows:
-                rows, used, count_text = gene_rows, "gene_fallback", ""
-        return rows[:limit], used, count_text, len(rows) > limit
+            ladder.append(("and", "gene_fallback", ""))
+        for mode, used, query_text in ladder:
+            rows = await _do(mode, query_text)
+            # A page past the END of a rung that did match is an empty page of that rung, not a
+            # reason to degrade: falling through would append unrelated rows to a finished sweep.
+            if rows or (offset and await _do(mode, query_text, 0)):
+                return rows[:limit], used, query_text, len(rows) > limit
+        return [], "and", text, False
 
     @staticmethod
     def _search_meta(used: str, inferred: str | None, applied: str | None) -> dict[str, Any]:
@@ -1076,7 +1082,7 @@ class ClinVarService:
         _reject_forbidden_codepoints(gene_symbol or "", field="gene_symbol")
         classification = _ensure_classification(classification)
         limit = max(1, min(limit, settings.MAX_PAGE_SIZE))
-        offset = max(0, offset)
+        offset = min(max(0, offset), _INT64_MAX)
         if submitter is not None:
             for field, value, default in (
                 ("classification", classification, None),
@@ -1198,7 +1204,7 @@ class ClinVarService:
         if not self.repo.has_citations():
             raise ClinVarDataError("this ClinVar index predates the citation table; re-pull it")
         limit = max(1, min(limit, settings.MAX_PAGE_SIZE))
-        offset = max(0, offset)
+        offset = min(max(0, offset), _INT64_MAX)
         total = await asyncio.to_thread(self.repo.count_by_pmid, text)
         if total == 0:
             raise DataNotFoundError(f"No ClinVar variant cites PMID {text}")

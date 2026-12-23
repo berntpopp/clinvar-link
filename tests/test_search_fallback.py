@@ -79,3 +79,43 @@ async def test_an_unknown_gene_symbol_filter_is_not_a_silent_empty(mcp):
     out = await call_tool(mcp, "search_variants", {"query": "BRCA1", "gene_symbol": "NOSUCHGENE"})
     assert out["success"] is False
     assert out["error_code"] == "not_found"
+
+
+async def test_paging_past_the_end_of_a_real_match_does_not_degrade(mcp):
+    """An exhausted AND sweep ends; it must not continue with unrelated OR/gene rows."""
+    first = await call_tool(mcp, "search_variants", {"query": "BRCA1 Cys61Gly"})
+    assert first["match_mode"] == "and" and first["results"]
+    past = await call_tool(mcp, "search_variants", {"query": "BRCA1 Cys61Gly", "offset": 500})
+    assert past["success"] is True
+    assert past["results"] == []
+    assert past["match_mode"] == "and"
+    assert past["_meta"]["search"]["fallback"] is None
+    assert past["_meta"]["search"]["notice"] is None
+
+
+async def test_paging_past_the_end_of_a_fallback_keeps_that_fallback(mcp):
+    query = "BRCA1 frameshift exon 11"
+    first = await call_tool(mcp, "search_variants", {"query": query})
+    past = await call_tool(mcp, "search_variants", {"query": query, "offset": 500})
+    assert past["results"] == []
+    assert past["match_mode"] == first["match_mode"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("search_variants", {"query": "BRCA1"}),
+        ("get_variants_by_gene", {"gene_symbol": "BRCA1"}),
+    ],
+)
+async def test_an_offset_beyond_int64_is_an_empty_page_not_an_internal_error(mcp, tool, args):
+    out = await call_tool(mcp, tool, {**args, "offset": 10**20})
+    assert out["success"] is True
+    assert out["results"] == []
+
+
+@pytest.mark.parametrize("id_type", ["auto", "vcv"])
+async def test_an_oversized_vcv_accession_is_invalid_input(mcp, id_type):
+    out = await call_tool(mcp, "get_variant", {"identifier": "VCV" + "9" * 25, "id_type": id_type})
+    assert out["success"] is False
+    assert out["error_code"] == "invalid_input"

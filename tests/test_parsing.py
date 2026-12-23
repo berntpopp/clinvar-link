@@ -253,3 +253,10 @@ def test_finalize_other_count_catches_unbucketed():
     )
     assert stats["other_count"] == stats["total_count"] - known
     assert stats["other_count"] == 1
+
+
+def test_a_gene_symbol_is_not_read_as_an_indel():
+    """INS (insulin) contains "ins": its SNVs without a protein change are not inframe indels."""
+    assert infer_effect_category("NM_000207.3(INS):c.*59A>G") == "other"
+    assert infer_effect_category("NM_000207.3(INS):c.-152_-150del") == "inframe"
+    assert infer_effect_category("GRCh38/hg38 1p36.33(chr1:1-100)del") == "inframe"

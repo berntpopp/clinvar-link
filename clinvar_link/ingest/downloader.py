@@ -96,7 +96,8 @@ def download_source(
     max_bytes = settings.SOURCE_MAX_BYTES if max_bytes is None else max_bytes
     max_seconds = settings.MAX_DOWNLOAD_SECONDS if max_seconds is None else max_seconds
     headers = {"User-Agent": _USER_AGENT}
-    if not force:
+    # Without the local copy a 304 would leave nothing to build from, now and on every retry.
+    if not force and dest_path.exists():
         cached = _read_cache(cache_path).get(url, {})
         if cached.get("etag"):
             headers["If-None-Match"] = str(cached["etag"])

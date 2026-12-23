@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import Any, cast
 
 import mcp.types
 from mcp.shared.exceptions import MCPError
@@ -59,7 +59,7 @@ def actionable_output_validation_error(
     }
     # Defensive backstop: the raw SDK message is never surfaced (only the parsed,
     # sanitized schema field), but strip code points from every leaf regardless.
-    payload = sanitize_envelope(payload)
+    payload = cast(dict[str, Any], sanitize_envelope(payload))
     record_mcp_error(
         tool_name=tool_name,
         error_code="internal",
