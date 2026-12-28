@@ -12,8 +12,9 @@ get_variants(identifiers, id_type="auto", response_mode="compact", request_id?)
 search_variants(query, gene_symbol?, classification?, min_stars?, assembly?,
                 limit=20, offset=0, response_mode="compact", request_id?)
 get_gene_clinvar_summary(gene_symbol, response_mode="compact", request_id?)
-get_variants_by_gene(gene_symbol, classification?, min_stars?, sort="stars_desc",
-                     submitter?, limit=50, offset=0, response_mode="compact", request_id?)
+get_variants_by_gene(gene_symbol, classification?, min_stars?, evaluated_since?,
+                     sort="stars_desc", submitter?, limit=50, offset=0,
+                     response_mode="compact", request_id?)
 get_variants_by_pmid(pmid, limit=50, offset=0, response_mode="compact", request_id?)
 search_somatic_classifications(gene_symbol?, tier?, oncogenicity?, tumour_type?,
                                limit=20, offset=0, response_mode="compact", request_id?)
@@ -132,12 +133,15 @@ The payload is under **`results`** (lists) or **`result`** (`get_variant`,
   `conditions`, `description`, `pmids`, `omim_allelic_variant` — the id OMIM's stub
   "see 610937.0011" SCVs cite; free text fenced as `untrusted_text`) instead of per-variant
   rows, plus `gene_resolution` (HGNC id, approved symbol, `resolved_via`,
-  `matched_symbols`). `classification` / `min_stars` / `sort` are rejected with it.
+  `matched_symbols`). `classification` / `min_stars` / `evaluated_since` / `sort` are rejected with it.
   A gene in the index with no such submissions is an empty success (`total_count: 0`); a
   symbol unknown under every matched name is `not_found`.
   `get_variant` carries the same rows (without the variant ids) as `submissions`.
-- `get_variants_by_gene` sorts by `stars_desc` by default; `sort` is allow-listed
-  and advertised as `sort_options` in capabilities.
+- `get_variants_by_gene` exposes ISO 8601 `last_evaluated` from `compact` mode up (matching
+  `get_variant`), filters on or after an ISO date with `evaluated_since` (`YYYY-MM-DD`), and
+  sorts by `stars_desc` by default (`last_evaluated_desc` / `last_evaluated_asc` sort by
+  evaluation date with missing dates last); `sort` is allow-listed and advertised as
+  `sort_options` in capabilities.
 
 ## Worked example
 

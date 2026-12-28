@@ -18,6 +18,7 @@ from clinvar_link.mcp.annotations import READ_ONLY_OPEN_WORLD
 from clinvar_link.mcp.errors import McpErrorContext, run_mcp_tool
 from clinvar_link.mcp.params import (
     ClassificationFilter,
+    EvaluatedSince,
     GeneSymbol,
     Limit,
     MinStars,
@@ -90,6 +91,7 @@ def register_gene_tools(mcp: FastMCP, *, service_factory: Callable[[], ClinVarSe
         gene_symbol: GeneSymbol,
         classification: ClassificationFilter = None,
         min_stars: MinStars = None,
+        evaluated_since: EvaluatedSince = None,
         sort: SortParam = "stars_desc",
         submitter: SubmitterFilter = None,
         limit: Limit = 50,
@@ -97,7 +99,7 @@ def register_gene_tools(mcp: FastMCP, *, service_factory: Callable[[], ClinVarSe
         response_mode: ResponseModeParam = "compact",
         request_id: RequestId = None,
     ) -> ToolReturn:
-        """List the ClinVar variants for a gene as per-variant rows (each with classification and star rating), or with submitter=OMIM every OMIM submission on the gene (description text + PMIDs per family report). Use this after get_gene_clinvar_summary to enumerate individual records; narrow with classification / min_stars and paginate with limit / offset (response carries total_count / has_more / next_offset). classification takes the normalized tokens in its enum — ClinVar's own wording ("Likely pathogenic") is accepted and normalized, and any unrecognized value is REJECTED rather than silently returning zero rows. Default sort is stars_desc (highest review confidence first). In minimal/compact mode the citation is hoisted once to _meta.citation_template instead of repeated per row."""
+        """List the ClinVar variants for a gene as per-variant rows (classification, star rating, last_evaluated), or with submitter=OMIM every OMIM submission on the gene (description text + PMIDs per family report). Use this after get_gene_clinvar_summary to enumerate individual records; narrow with classification / min_stars / evaluated_since (ISO YYYY-MM-DD, inclusive) and paginate with limit / offset (total_count / has_more / next_offset). classification accepts its enum or ClinVar's wording ('Likely pathogenic'), rejecting unrecognized values. Default sort is stars_desc; last_evaluated_desc / last_evaluated_asc sort by evaluation date. In minimal/compact mode the citation is hoisted to _meta.citation_template."""
 
         async def _call() -> dict[str, Any]:
             service = service_factory()
@@ -106,6 +108,7 @@ def register_gene_tools(mcp: FastMCP, *, service_factory: Callable[[], ClinVarSe
                 gene or gene_symbol,
                 classification=classification,
                 min_stars=min_stars,
+                evaluated_since=evaluated_since,
                 sort=sort,
                 limit=limit,
                 offset=offset,

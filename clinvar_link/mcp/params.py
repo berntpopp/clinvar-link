@@ -95,9 +95,9 @@ ResponseModeParam = Annotated[
     Field(
         description=(
             "Payload verbosity, cheapest first: minimal = ids + classification + stars; compact "
-            "(default) adds name, review status, traits; standard adds coordinates, RCVs, "
-            "consequence; full adds all fields. Citations and submissions appear from compact up; "
-            "minimal drops submission text. Start compact, widen if needed."
+            "(default) adds name, review status, last_evaluated, traits; standard adds "
+            "coordinates, RCVs, consequence; full adds all fields. Citations and submissions "
+            "appear from compact up; minimal drops submission text. Start compact, widen if needed."
         ),
         examples=["compact"],
     ),
@@ -216,6 +216,19 @@ MinStars = Annotated[
     ),
 ]
 
+EvaluatedSince = Annotated[
+    str | None,
+    Field(
+        description=(
+            "Keep only variants evaluated on or after this ISO 8601 date (YYYY-MM-DD, inclusive, "
+            "compared against last_evaluated). Variants without an evaluation date are excluded. "
+            "Rejected with submitter."
+        ),
+        examples=["2024-01-01"],
+        pattern=r"^\d{4}-\d{2}-\d{2}$",
+    ),
+]
+
 SubmitterFilter = Annotated[
     Literal["OMIM"] | None,
     Field(
@@ -224,18 +237,27 @@ SubmitterFilter = Annotated[
             "per SCV with its description (OMIM's per-family text, fenced untrusted_text), "
             "conditions and cited PMIDs. The gene matches through HGNC previous symbols "
             "(TRAF3IP1 finds IFT54 records and vice versa); gene_resolution says what matched. "
-            "classification / min_stars / sort are rejected with it."
+            "classification / min_stars / evaluated_since / sort are rejected with it."
         ),
         examples=["OMIM"],
     ),
 ]
 
 SortParam = Annotated[
-    Literal["stars_desc", "stars_asc", "name", "variation_id"],
+    Literal[
+        "stars_desc",
+        "stars_asc",
+        "last_evaluated_desc",
+        "last_evaluated_asc",
+        "name",
+        "variation_id",
+    ],
     Field(
         description=(
-            "Row order. stars_desc (default) puts the highest review confidence first; "
-            "stars_asc reverses it; name sorts by variant name; variation_id by ClinVar ID."
+            "Row order. stars_desc (default) puts highest review confidence first; stars_asc "
+            "reverses it; last_evaluated_desc / last_evaluated_asc sort by evaluation date "
+            "(newest / oldest first, missing dates last); name sorts by variant name; "
+            "variation_id by ClinVar ID."
         ),
         examples=["stars_desc"],
     ),

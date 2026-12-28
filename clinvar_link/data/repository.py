@@ -100,6 +100,33 @@ def _bounded[**P, R](
     return wrapper
 
 
+# Convert ClinVar's stored LastEvaluated ("Oct 01, 2024" or already ISO "2024-10-01") into a
+# sortable/comparable ISO 8601 string in SQLite, yielding NULL for missing/placeholder ("-") rows.
+# Works against existing shipped bundles without a schema change or rebuild (#163).
+_LAST_EVALUATED_ISO = (
+    "CASE "
+    "WHEN v.last_evaluated GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' "
+    "THEN v.last_evaluated "
+    "WHEN length(v.last_evaluated) IN (11, 12) "
+    "AND substr(v.last_evaluated, 4, 1) = ' ' "
+    "AND substr(v.last_evaluated, -6, 2) = ', ' "
+    "AND substr(v.last_evaluated, -4) GLOB '[0-9][0-9][0-9][0-9]' "
+    "AND CASE WHEN length(v.last_evaluated) = 12 "
+    "THEN substr(v.last_evaluated, 5, 2) GLOB '[0-9][0-9]' "
+    "ELSE substr(v.last_evaluated, 5, 1) GLOB '[0-9]' END "
+    "THEN substr(v.last_evaluated, -4) || '-' || "
+    "(CASE substr(v.last_evaluated, 1, 3) "
+    "WHEN 'Jan' THEN '01' WHEN 'Feb' THEN '02' WHEN 'Mar' THEN '03' "
+    "WHEN 'Apr' THEN '04' WHEN 'May' THEN '05' WHEN 'Jun' THEN '06' "
+    "WHEN 'Jul' THEN '07' WHEN 'Aug' THEN '08' WHEN 'Sep' THEN '09' "
+    "WHEN 'Oct' THEN '10' WHEN 'Nov' THEN '11' WHEN 'Dec' THEN '12' END) || '-' || "
+    "(CASE WHEN length(v.last_evaluated) = 12 "
+    "THEN substr(v.last_evaluated, 5, 2) "
+    "ELSE '0' || substr(v.last_evaluated, 5, 1) END) "
+    "ELSE NULL END"
+)
+
+
 class ClinVarRepository:
     """Read-only access to the built ClinVar SQLite index."""
 
@@ -107,6 +134,8 @@ class ClinVarRepository:
     SORT_ORDERS = {
         "stars_desc": "v.star_rating DESC, v.variation_id",
         "stars_asc": "v.star_rating ASC, v.variation_id",
+        "last_evaluated_desc": f"{_LAST_EVALUATED_ISO} DESC NULLS LAST, v.variation_id",
+        "last_evaluated_asc": f"{_LAST_EVALUATED_ISO} ASC NULLS LAST, v.variation_id",
         "name": "v.name COLLATE NOCASE, v.variation_id",
         "variation_id": "v.variation_id",
     }
@@ -635,13 +664,17 @@ class ClinVarRepository:
         *,
         classification: str | None = None,
         min_stars: int | None = None,
+        evaluated_since: str | None = None,
         sort: str = "stars_desc",
         limit: int = 50,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
         """Return variants for a gene (via ``gene_index``), with optional filters."""
         where, params = self._gene_filters(
-            gene_symbol, classification=classification, min_stars=min_stars
+            gene_symbol,
+            classification=classification,
+            min_stars=min_stars,
+            evaluated_since=evaluated_since,
         )
         order = self.SORT_ORDERS.get(sort, self.SORT_ORDERS["stars_desc"])
         # ``where``/``order`` are built from hardcoded fragments; user values
@@ -661,10 +694,14 @@ class ClinVarRepository:
         *,
         classification: str | None = None,
         min_stars: int | None = None,
+        evaluated_since: str | None = None,
     ) -> int:
         """Return the total variant count for a gene (for pagination totals)."""
         where, params = self._gene_filters(
-            gene_symbol, classification=classification, min_stars=min_stars
+            gene_symbol,
+            classification=classification,
+            min_stars=min_stars,
+            evaluated_since=evaluated_since,
         )
         # ``where`` is hardcoded; user values are bound via ``?`` parameters.
         sql = (
@@ -682,6 +719,7 @@ class ClinVarRepository:
         *,
         classification: str | None,
         min_stars: int | None,
+        evaluated_since: str | None = None,
     ) -> tuple[str, list[Any]]:
         """Build the WHERE fragment shared by gene listing + count queries."""
         clauses = ["g.gene_symbol_upper = ?"]
@@ -692,6 +730,9 @@ class ClinVarRepository:
         if min_stars is not None:
             clauses.append("v.star_rating >= ?")
             params.append(min_stars)
+        if evaluated_since is not None:
+            clauses.append(f"{_LAST_EVALUATED_ISO} >= ?")
+            params.append(evaluated_since)
         return " AND ".join(clauses), params
 
     # -- citations (var_citations.txt) ------------------------------------------

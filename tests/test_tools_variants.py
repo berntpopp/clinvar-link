@@ -152,3 +152,15 @@ async def test_hgvs_miss_says_the_variant_may_be_on_another_transcript(mcp):
     assert out["error_code"] == "not_found"
     assert "another transcript" in out["recovery"]
     assert "MANE" in out["recovery"]
+
+
+async def test_get_variant_compact_mode_includes_iso_last_evaluated(mcp):
+    """#163: compact mode (default) carries last_evaluated; minimal still omits it."""
+    compact = await call_tool(mcp, "get_variant", {"identifier": "VCV000100001"})
+    assert compact["success"] is True
+    assert compact["result"]["last_evaluated"] == "2024-10-01"
+
+    minimal = await call_tool(
+        mcp, "get_variant", {"identifier": "VCV000100001", "response_mode": "minimal"}
+    )
+    assert "last_evaluated" not in minimal["result"]

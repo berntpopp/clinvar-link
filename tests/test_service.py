@@ -195,6 +195,14 @@ async def test_variants_by_gene_unknown_sort_is_invalid_input(service):
         await service.get_variants_by_gene("BRCA1", sort="banana")
 
 
+@pytest.mark.parametrize("bad_date", ["2024-1-1", "2024-02-30", "Oct 01, 2024"])
+async def test_variants_by_gene_invalid_evaluated_since_is_invalid_input(service, bad_date):
+    with pytest.raises(ToolInputError) as excinfo:
+        await service.get_variants_by_gene("BRCA1", evaluated_since=bad_date)
+    assert excinfo.value.field == "evaluated_since"
+    assert excinfo.value.public_reason
+
+
 async def test_search_blank_query_without_filter_is_invalid_input(service):
     with pytest.raises(ToolInputError):
         await service.search_variants("   ")
