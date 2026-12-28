@@ -13,13 +13,13 @@
 # controller can prove which data release is live before and after it switches volumes.
 #
 #   docker compose -f docker/docker-compose.npm.yml --env-file .env.docker up -d --build
-name: clinvar-link-npm
+name: clinvar-link
 
 services:
   clinvar-data-init:
     # The init sidecar pulls the exact reviewed release; it never reuses an
     # existing database or resolves a floating GitHub release.
-    image: ${CLINVAR_LINK_IMAGE:?Set CLINVAR_LINK_IMAGE to ghcr.io/berntpopp/clinvar-link@sha256:<digest>}
+    image: ${GF_IMAGE:-${CLINVAR_LINK_IMAGE}}
     pull_policy: missing
     entrypoint: ["clinvar-link-data", "pull"]
     environment: &npm-data
@@ -36,7 +36,7 @@ services:
       # manifest the init seals beside the index. /health publishes it next to the
       # identity actually materialized, and refuses to report healthy when they differ.
       # It is `container-release.json` .data.digest and moves only with a data release.
-      CLINVAR_LINK_DATA_IDENTITY_DIGEST: ${CLINVAR_DATA_IDENTITY_DIGEST:-sha256:0f9d7d740ceb80587036d3c2969e3c711df8bd5eef3b991bb90b1b8f0df1c5b5}
+      CLINVAR_LINK_DATA_IDENTITY_DIGEST: ${CLINVAR_DATA_IDENTITY_DIGEST:-sha256:0065a375226f080bf473f1a9722fe83390247c836a2583f08d1b7c17610241a9}
       CLINVAR_LINK_DEVELOPMENT_LATEST: "false"
       CLINVAR_LINK_GITHUB_REPO: berntpopp/clinvar-link
       CLINVAR_LINK_BUILD_LOCAL: "false"
@@ -73,9 +73,9 @@ services:
   clinvar_link:
     # Deploy pulls the released, attested image; it never builds from source.
     # Pin a digest, not a tag: there is no `latest`, and only a digest is immutable.
-    image: ${CLINVAR_LINK_IMAGE:?Set CLINVAR_LINK_IMAGE to ghcr.io/berntpopp/clinvar-link@sha256:<digest>}
+    image: ${GF_IMAGE:-${CLINVAR_LINK_IMAGE}}
     pull_policy: missing
-    container_name: clinvar-link-npm
+    container_name: clinvar-link
     depends_on:
       clinvar-data-init:
         condition: service_completed_successfully
@@ -157,6 +157,9 @@ networks:
   clinvar_link_internal_net:
     driver: bridge
     name: clinvar_link_internal_net
+    ipam:
+      config:
+        - subnet: ${GF_INTERNAL_SUBNET:-10.251.1.0/28}
   npm_proxy_network:
     external: true
     name: ${NPM_SHARED_NETWORK_NAME:-npm_default}

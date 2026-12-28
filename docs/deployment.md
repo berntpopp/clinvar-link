@@ -51,7 +51,7 @@ the same way the controller does before releasing:
 ```bash
 CLINVAR_LINK_IMAGE=ghcr.io/berntpopp/clinvar-link@sha256:<64 zeros> \
 CLINVAR_DATA_BUNDLE_URL=https://example.invalid/bundle.tar.gz \
-CLINVAR_DATA_RELEASE_TAG=bundle-2026-11-30 \
+CLINVAR_DATA_RELEASE_TAG=bundle-2026-12-21 \
 CLINVAR_DATA_SHA256=<64 zeros> CLINVAR_DATA_EXPANDED_SHA256=<64 zeros> \
 docker compose -f docker/docker-compose.npm.yml config --format json > /tmp/clinvar.json
 # from a strato_v6_docker_npm checkout:
@@ -73,8 +73,8 @@ serving. `clinvar-link` answers that on `/health`:
   "release_identity": {
     "schema_version": 1,
     "data_identity": {
-      "expected": { "release_tag": "bundle-2026-11-30", "digest": "sha256:0f9d…" },
-      "actual":   { "release_tag": "bundle-2026-11-30", "digest": "sha256:0f9d…" }
+      "expected": { "release_tag": "bundle-2026-12-21", "digest": "sha256:0065…" },
+      "actual":   { "release_tag": "bundle-2026-12-21", "digest": "sha256:0065…" }
     }
   }
 }
@@ -122,10 +122,10 @@ exact data pin (the config validator enforces the data half — see
 
 ```bash
 CLINVAR_LINK_IMAGE=ghcr.io/berntpopp/clinvar-link@sha256:<digest> \
-CLINVAR_DATA_BUNDLE_URL=https://github.com/berntpopp/clinvar-link/releases/download/bundle-2026-11-30/clinvar.sqlite.zst \
-CLINVAR_DATA_RELEASE_TAG=bundle-2026-11-30 \
-CLINVAR_DATA_SHA256=19c6c9da506277ed32a54663d4dc18ff771fd2aa86fae25668cb3b87a004b1af \
-CLINVAR_DATA_EXPANDED_SHA256=06eb063c5e576da7c118fdde49ff4e2d5dc1be6c48b20caee8a0a7180b3996e6 \
+CLINVAR_DATA_BUNDLE_URL=https://github.com/berntpopp/clinvar-link/releases/download/bundle-2026-12-21/clinvar.sqlite.zst \
+CLINVAR_DATA_RELEASE_TAG=bundle-2026-12-21 \
+CLINVAR_DATA_SHA256=3d6085dfba090a25c9a3f0b233ee619e4dc8dace4189b5f2f2ed9ebda5a6788a \
+CLINVAR_DATA_EXPANDED_SHA256=b777d9884030e5211e6b54ae4d808c385fed3120dc8516cb39fec32cf849ff9b \
 docker compose -f docker/docker-compose.yml -f docker/docker-compose.prod.yml up -d
 ```
 

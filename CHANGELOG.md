@@ -5,7 +5,15 @@ All notable changes to clinvar-link are documented here.
 
 ## [Unreleased]
 
-## [0.12.5] - 2026-12-23
+## [0.12.5] - 2026-12-28
+
+### Added
+
+- Expose ISO 8601 `last_evaluated` in `compact` mode (default) and add `evaluated_since` (`YYYY-MM-DD`, inclusive) plus `last_evaluated_desc`/`last_evaluated_asc` sort orders to `get_variants_by_gene` (#181, Fixes #163).
+
+### Data
+
+- Pin the refreshed immutable ClinVar bundle `bundle-2026-12-21` (4,719,998 variants, 42,978 genes; `clinvar.sqlite.zst` SHA-256 `3d6085df...`, expanded tree SHA-256 `b777d988...`, runtime-v1 identity digest `sha256:0065a375...`).
 
 ### Fixed
 
@@ -16,6 +24,7 @@ All notable changes to clinvar-link are documented here.
 
 ### Changed
 
+- Adopt Deploy Contract Standard v1 in `docker/docker-compose.npm.yml` (literal `name: clinvar-link`, `GF_IMAGE` with `CLINVAR_LINK_IMAGE` fallback, registry subnet `10.251.1.0/28` for `clinvar_link_internal_net`).
 - Adopt `genefoundry-core` v0.2.1, refresh the dependency lock, and bump codeql-action to v4.39.6.
 
 ## [0.12.4] - 2026-12-03
