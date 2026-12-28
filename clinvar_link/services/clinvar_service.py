@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import date
 from typing import Any
 
 from clinvar_link.config import settings
@@ -234,6 +235,31 @@ def _reject_forbidden_codepoints(value: str, *, field: str) -> None:
         )
 
 
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _ensure_evaluated_since(value: str | None) -> str | None:
+    """Validate an ISO 8601 YYYY-MM-DD date cutoff, or reject it with invalid_input."""
+    if value is None:
+        return None
+    _reject_forbidden_codepoints(value, field="evaluated_since")
+    text = value.strip()
+    if not _ISO_DATE_RE.match(text):
+        raise ToolInputError(
+            f"evaluated_since must be YYYY-MM-DD (got {value!r})",
+            field="evaluated_since",
+            public_reason="must be an ISO 8601 date in YYYY-MM-DD format (e.g. '2024-01-01')",
+        )
+    try:
+        return date.fromisoformat(text).isoformat()
+    except ValueError as exc:
+        raise ToolInputError(
+            f"evaluated_since is not a valid calendar date (got {value!r})",
+            field="evaluated_since",
+            public_reason="must be a valid calendar date in YYYY-MM-DD format (e.g. '2024-01-01')",
+        ) from exc
+
+
 # get_variant lists at most this many citations (one variant cites 8,000+); citation_count is
 # always the full total.
 _MAX_CITATIONS = 50
@@ -269,6 +295,7 @@ _COMPACT_EXTRA_FIELDS = (
     "protein_change",
     "cdna_change",
     "canonical_assembly",
+    "last_evaluated",
 )
 # Extra fields added on top of ``compact`` for the ``standard`` projection.
 _STANDARD_EXTRA_FIELDS = (
@@ -277,7 +304,6 @@ _STANDARD_EXTRA_FIELDS = (
     "molecular_consequence",
     "allele_id",
     "number_submitters",
-    "last_evaluated",
 )
 
 
@@ -1063,6 +1089,7 @@ class ClinVarService:
         *,
         classification: str | None = None,
         min_stars: int | None = None,
+        evaluated_since: str | None = None,
         sort: str = "stars_desc",
         limit: int = 50,
         offset: int = 0,
@@ -1081,12 +1108,14 @@ class ClinVarService:
         """
         _reject_forbidden_codepoints(gene_symbol or "", field="gene_symbol")
         classification = _ensure_classification(classification)
+        evaluated_since = _ensure_evaluated_since(evaluated_since)
         limit = max(1, min(limit, settings.MAX_PAGE_SIZE))
         offset = min(max(0, offset), _INT64_MAX)
         if submitter is not None:
             for field, value, default in (
                 ("classification", classification, None),
                 ("min_stars", min_stars, None),
+                ("evaluated_since", evaluated_since, None),
                 ("sort", sort, "stars_desc"),
             ):
                 if value != default:  # these filter per-variant rows; never silently ignored
@@ -1109,6 +1138,7 @@ class ClinVarService:
             gene_symbol,
             classification=classification,
             min_stars=min_stars,
+            evaluated_since=evaluated_since,
         )
         if total == 0:
             gene_total = await asyncio.to_thread(self.repo.count_variants_by_gene, gene_symbol)
@@ -1116,7 +1146,7 @@ class ClinVarService:
                 raise DataNotFoundError(f"No ClinVar variants for gene {gene_symbol!r}")
             # The gene exists and the filters are all valid (an unrecognised value would have
             # been rejected above) — so an empty page here is a TRUE zero: this gene really has
-            # no variant with that classification / star floor. It is safe to report as success.
+            # no variant with that classification / star floor / evaluation date.
             return {
                 "gene_symbol": gene_symbol,
                 "results": [],
@@ -1128,6 +1158,7 @@ class ClinVarService:
             gene_symbol,
             classification=classification,
             min_stars=min_stars,
+            evaluated_since=evaluated_since,
             sort=sort,
             limit=limit,
             offset=offset,

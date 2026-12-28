@@ -41,10 +41,16 @@ def test_output_cheatsheet_field_names_match_real_output():
 
 
 def test_capabilities_advertises_sort_options():
+    import typing
+
     from clinvar_link.data.repository import ClinVarRepository
+    from clinvar_link.mcp.params import SortParam
+    from clinvar_link.models.enums import SORT_ORDERS
 
     caps = get_capabilities_resource()
     assert caps["sort_options"] == sorted(ClinVarRepository.SORT_ORDERS)
+    assert tuple(ClinVarRepository.SORT_ORDERS) == SORT_ORDERS
+    assert typing.get_args(typing.get_args(SortParam)[0]) == SORT_ORDERS
 
 
 def test_capabilities_carries_data_freshness_once_primed():

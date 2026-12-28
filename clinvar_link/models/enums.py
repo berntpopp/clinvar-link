@@ -83,7 +83,14 @@ COUNT_MODES: tuple[str, ...] = ("exact", "none")
 # (#122). Extending it widens the bundle; get_variants_by_gene's ``submitter`` enum is this.
 SUBMITTERS: tuple[str, ...] = ("OMIM",)
 # Mirrors ClinVarRepository.SORT_ORDERS (a drift test pins the two together).
-SORT_ORDERS: tuple[str, ...] = ("stars_desc", "stars_asc", "name", "variation_id")
+SORT_ORDERS: tuple[str, ...] = (
+    "stars_desc",
+    "stars_asc",
+    "last_evaluated_desc",
+    "last_evaluated_asc",
+    "name",
+    "variation_id",
+)
 
 # ClinVar's OWN published display terms, normalised (see _fold) onto the canonical token the
 # index actually stores. These are the spellings a model reaches for because they are what

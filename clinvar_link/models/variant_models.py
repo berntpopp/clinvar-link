@@ -7,9 +7,11 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 
 def iso_date(value: str | None) -> str | None:
-    """ClinVar's TSV date ("Mar 11, 2026") as ISO 8601, like the VCV XML's; else unchanged."""
+    """ClinVar's TSV date ("Mar 11, 2026") as ISO 8601, like the VCV XML's; None for '-'."""
+    if not value or value == "-":
+        return None
     try:
-        return datetime.strptime(value, "%b %d, %Y").date().isoformat() if value else value
+        return datetime.strptime(value, "%b %d, %Y").date().isoformat()
     except ValueError:
         return value
 

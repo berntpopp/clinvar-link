@@ -391,6 +391,7 @@ async def test_minimal_mode_drops_free_text(mcp) -> None:
     [
         ({"classification": "pathogenic"}, "classification"),
         ({"min_stars": 1}, "min_stars"),
+        ({"evaluated_since": "2024-01-01"}, "evaluated_since"),
         ({"sort": "name"}, "sort"),
     ],
 )
